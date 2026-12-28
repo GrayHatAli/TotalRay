@@ -10,6 +10,16 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 - GitHub Actions CI: syntax check and the pytest suite on Python 3.11 and 3.12,
   running on pushes to `main` and on pull requests.
 - Issue templates for bug reports and feature requests.
+- Installer preflight checks (OS, systemd, architecture, network, disk,
+  port warnings) that fail early with a clear message.
+
+### Fixed
+- Re-running `install.sh` no longer nests `cmd/singbox-core` inside itself
+  and builds the stale copy.
+- `install.sh` now backs up `/etc/resolv.conf` and the dnsmasq gateway
+  config before overwriting them, and `uninstall.sh` restores them.
+- An installed sing-box at a different version than the pinned one is now
+  detected and replaced with the pinned version.
 
 ## [0.1.0] - unreleased draft
 
