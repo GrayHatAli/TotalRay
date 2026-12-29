@@ -17,6 +17,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
   checksum-verify the matching binary, so a fresh box no longer needs a
   Go toolchain. Building from source remains the fallback.
 - `VERSION` file tying the installer to the matching release.
+- `totalray doctor`: read-only health check (config, binaries, services,
+  Clash API, subscriptions, verified pool, disk) that prints a concrete
+  next step for every problem it finds.
 
 ### Fixed
 - Re-running `install.sh` no longer nests `cmd/singbox-core` inside itself

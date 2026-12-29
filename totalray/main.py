@@ -48,6 +48,22 @@ def _load(args):
 
 # --------------------------------------------------------------- commands
 
+def cmd_doctor(args):
+    from .doctor import format_report, run_checks
+    from .settings import Settings
+    settings = Settings(args.config)
+    clash = settings.data.get("clash_api", {}) if isinstance(settings.data, dict) else {}
+    results = run_checks(
+        config_path=args.config,
+        db_path=os.path.join(settings.data_dir, "totalray.db"),
+        data_dir=settings.data_dir,
+        clash_listen=clash.get("listen", "127.0.0.1:9090"),
+        clash_secret=clash.get("secret", ""),
+    )
+    report, code = format_report(results)
+    print(report)
+    sys.exit(code)
+
 def cmd_init(args):
     settings, db = _load(args)
     print(f"database ready: {settings.db_path}")
@@ -779,6 +795,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init", help="create the database and directories").set_defaults(fn=cmd_init)
+    sub.add_parser("doctor", help="check the install and say what to fix").set_defaults(fn=cmd_doctor)
 
     p = sub.add_parser("add-sub", help="add a subscription")
     p.add_argument("url")
@@ -817,7 +834,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     settings, _ = _load_minimal(args)
     # Keep status output clean; diagnostics remain in rotating logs.
-    _setup_logging(settings, console_output=args.command != "status")
+    _setup_logging(settings, console_output=args.command not in ("status", "doctor"))
     args.fn(args)
 
 
