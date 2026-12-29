@@ -49,6 +49,56 @@ case "$MODE" in
 esac
 echo "== Mode: $MODE"
 
+
+# ---- preflight: fail early with a clear message, before touching anything --
+echo "== Preflight checks..."
+if [ -r /etc/os-release ]; then
+  OS_ID="$(. /etc/os-release && echo "${ID:-unknown}")"
+  case "$OS_ID" in
+    debian|ubuntu|raspbian) echo "   OS: $OS_ID" ;;
+    *) echo "Unsupported OS '$OS_ID': TotalRay needs a Debian-based system (Debian, Ubuntu, Raspberry Pi OS)." >&2; exit 1 ;;
+  esac
+else
+  echo "Cannot read /etc/os-release; TotalRay needs a Debian-based system." >&2; exit 1
+fi
+command -v systemctl >/dev/null 2>&1 || { echo "systemd (systemctl) not found; TotalRay installs systemd services." >&2; exit 1; }
+ARCH="$(dpkg --print-architecture 2>/dev/null || echo unknown)"
+case "$ARCH" in arm64|armhf|amd64) echo "   arch: $ARCH" ;; *) echo "Unsupported architecture: $ARCH (expected arm64, armhf, or amd64)" >&2; exit 1;; esac
+DEF_IFACE="$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}')"
+if [ -z "$DEF_IFACE" ]; then
+  echo "No default network route found. Connect this box to the network first, then re-run." >&2; exit 1
+fi
+BOX_IP="$(ip -4 addr show dev "$DEF_IFACE" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)"
+if [ -z "$BOX_IP" ]; then
+  echo "Interface $DEF_IFACE has no IPv4 address yet. Check the network connection, then re-run." >&2; exit 1
+fi
+echo "   network: $DEF_IFACE ($BOX_IP)"
+DISK_FREE_MB="$(df -BM /opt 2>/dev/null | awk 'NR==2{gsub(/M/,"",$4); print $4}')"
+if [ -n "$DISK_FREE_MB" ] && [ "$DISK_FREE_MB" -lt 500 ]; then
+  echo "Only ${DISK_FREE_MB}MB free on /opt; TotalRay needs roughly 500MB. Free some space, then re-run." >&2; exit 1
+fi
+# Warn (do not fail) if the ports TotalRay will use are already taken by
+# something else; on a re-run they may legitimately be TotalRay itself.
+if command -v ss >/dev/null 2>&1; then
+  for port in 2081 9090; do
+    if ss -tln 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$"; then
+      echo "   warning: port $port is already in use (fine if this is a re-run over an existing TotalRay)"
+    fi
+  done
+  if [ "$MODE" = "gateway" ] && ss -uln 2>/dev/null | awk '{print $4}' | grep -qE '[:.]53$'; then
+    echo "   warning: UDP port 53 is already in use; dnsmasq may conflict with an existing DNS service (e.g. systemd-resolved)"
+  fi
+fi
+
+# Back up a file once, before TotalRay first overwrites it. The backup is
+# never overwritten, so it always holds the pre-TotalRay original.
+backup_once() {
+  if [ -f "$1" ] && [ ! -f "$1.totalray-backup" ]; then
+    cp -a "$1" "$1.totalray-backup"
+    echo "   backed up $1 -> $1.totalray-backup"
+  fi
+}
+
 # ---- embedded core: prebuilt binary or a Go toolchain ------------------
 # Check this BEFORE touching the system, so a missing toolchain cannot
 # leave a half-installed box. Distro Go packages are often too old (Debian
@@ -79,15 +129,19 @@ PKGS="curl python3 python3-venv python3-pip sqlite3 nftables jq ca-certificates"
 apt-get install -y -qq $PKGS
 
 echo "== [2/8] Installing sing-box..."
-ARCH="$(dpkg --print-architecture)"   # arm64 | armhf | amd64
-case "$ARCH" in arm64|armhf|amd64) ;; *) echo "Unsupported architecture: $ARCH"; exit 1;; esac
-
 # The embedded daemon is pinned to this version; keep the validator binary
 # and the library on the same sing-box behavior/API surface.
 VER="${TOTALRAY_SINGBOX_VERSION:-$FALLBACK_VER}"
 echo "   version: $VER - arch: $ARCH"
 
-if ! command -v sing-box >/dev/null 2>&1; then
+INSTALLED_VER=""
+if command -v sing-box >/dev/null 2>&1; then
+  INSTALLED_VER="$(sing-box version 2>/dev/null | awk 'NR==1{print $3}' | sed 's/^v//')"
+fi
+if [ -n "$INSTALLED_VER" ] && [ "$INSTALLED_VER" != "$VER" ]; then
+  echo "   sing-box $INSTALLED_VER is installed, but TotalRay is pinned to $VER; reinstalling the pinned version..."
+fi
+if [ "$INSTALLED_VER" != "$VER" ]; then
   DEB_URL="https://github.com/SagerNet/sing-box/releases/download/v${VER}/sing-box_${VER}_linux_${ARCH}.deb"
   curl -fSL --retry 3 -o /tmp/sing-box.deb "$DEB_URL" || \
   curl -fSL --retry 3 -o /tmp/sing-box.deb "https://gh-proxy.com/${DEB_URL}" || true
@@ -105,6 +159,7 @@ rm -rf /opt/totalray/totalray
 cp -r "$SRC_DIR/totalray" /opt/totalray/totalray
 cp "$SRC_DIR/requirements.txt" /opt/totalray/requirements.txt
 install -d /opt/totalray/cmd
+rm -rf /opt/totalray/cmd/singbox-core
 cp -r "$SRC_DIR/cmd/singbox-core" /opt/totalray/cmd/singbox-core
 python3 -m venv /opt/totalray/venv
 /opt/totalray/venv/bin/pip install -q --upgrade pip
@@ -134,9 +189,7 @@ install -m 0755 "$SRC_DIR/scripts/update.sh" /usr/local/sbin/totalray-update
 [ -f /etc/totalray/config.yaml ] || cp "$SRC_DIR/config.yaml" /etc/totalray/config.yaml
 
 echo "== [4/8] Detecting the network..."
-DEF_IFACE="$(ip route show default | awk '/default/{print $5; exit}')"
 GW="$(ip route show default | awk '/default/{print $3; exit}')"
-BOX_IP="$(ip -4 addr show dev "$DEF_IFACE" | awk '/inet /{print $2; exit}' | cut -d/ -f1)"
 echo "   interface: $DEF_IFACE | box IP: $BOX_IP | default gateway: $GW"
 
 if [ "$MODE" = "gateway" ]; then
@@ -167,12 +220,14 @@ EOF2
   sysctl -q --system >/dev/null || true
 
   SUBNET="${BOX_IP%.*}"
+  backup_once /etc/dnsmasq.d/pi-gateway.conf
   sed -e "s|__PI_IP__|$BOX_IP|g" \
       -e "s|__RANGE_START__|${SUBNET}.100|g" \
       -e "s|__RANGE_END__|${SUBNET}.200|g" \
       "$SRC_DIR/dnsmasq/pi-gateway.conf" > /etc/dnsmasq.d/pi-gateway.conf
   # This box's own resolver goes straight to the router, not dnsmasq (avoids a loop)
   if [ -n "$GW" ]; then
+    backup_once /etc/resolv.conf
     chattr -i /etc/resolv.conf 2>/dev/null || true
     printf 'nameserver %s\n' "$GW" > /etc/resolv.conf
   fi
