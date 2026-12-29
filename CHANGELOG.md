@@ -12,6 +12,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 - Issue templates for bug reports and feature requests.
 - Installer preflight checks (OS, systemd, architecture, network, disk,
   port warnings) that fail early with a clear message.
+- Prebuilt `singbox-core` binaries for arm64/amd64/armhf attached to each
+  release with `SHA256SUMS`; the installer and updater download and
+  checksum-verify the matching binary, so a fresh box no longer needs a
+  Go toolchain. Building from source remains the fallback.
+- `VERSION` file tying the installer to the matching release.
 
 ### Fixed
 - Re-running `install.sh` no longer nests `cmd/singbox-core` inside itself

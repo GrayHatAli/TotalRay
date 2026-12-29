@@ -49,11 +49,25 @@ fi
 PREBUILT_CORE="${TOTALRAY_PREBUILT_CORE:-}"
 if [ -n "$PREBUILT_CORE" ]; then
   [ -x "$PREBUILT_CORE" ] || { echo "Prebuilt core $PREBUILT_CORE is not executable." >&2; exit 1; }
-else
-  command -v go >/dev/null 2>&1 || {
-    echo "Go is required to build the embedded sing-box core (or set TOTALRAY_PREBUILT_CORE)." >&2
+elif ! command -v go >/dev/null 2>&1; then
+  # No Go on this box: try the prebuilt core from the release matching the
+  # downloaded source's VERSION file, checksum-verified, before giving up.
+  ARCH="$(dpkg --print-architecture 2>/dev/null || echo unknown)"
+  VERSION=""
+  [ -f "$SRC_DIR/VERSION" ] && VERSION="$(tr -d ' \t\r\n' < "$SRC_DIR/VERSION")"
+  ASSET="singbox-core-linux-${ARCH}"
+  BASE="https://github.com/GrayHatAli/TotalRay/releases/download/v${VERSION}"
+  if [ -n "$VERSION" ] \
+     && curl -fsSL --retry 3 -o "$TMP_DIR/$ASSET" "$BASE/$ASSET" \
+     && curl -fsSL --retry 3 -o "$TMP_DIR/SHA256SUMS" "$BASE/SHA256SUMS" \
+     && (cd "$TMP_DIR" && grep " ${ASSET}$" SHA256SUMS | sha256sum -c - >/dev/null 2>&1); then
+    chmod +x "$TMP_DIR/$ASSET"
+    PREBUILT_CORE="$TMP_DIR/$ASSET"
+    echo "== Using prebuilt core from release v${VERSION} (checksum verified)"
+  else
+    echo "Go is required to build the embedded sing-box core, and the prebuilt download failed (or set TOTALRAY_PREBUILT_CORE)." >&2
     exit 1
-  }
+  fi
 fi
 
 [ -d "$INSTALL_DIR/venv" ] || {
