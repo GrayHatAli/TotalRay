@@ -99,27 +99,52 @@ backup_once() {
   fi
 }
 
-# ---- embedded core: prebuilt binary or a Go toolchain ------------------
-# Check this BEFORE touching the system, so a missing toolchain cannot
-# leave a half-installed box. Distro Go packages are often too old (Debian
-# 12 ships 1.19); Go 1.21+ fetches the exact toolchain go.mod asks for.
+# ---- embedded core: prebuilt binary, release download, or Go build --------
+# Three ways to get singbox-core, in order:
+#   1. $TOTALRAY_PREBUILT_CORE pointing at a binary built elsewhere
+#   2. the prebuilt binary attached to this version's GitHub Release
+#      (downloaded and checksum-verified after prerequisites are installed,
+#      so a fresh box needs no Go toolchain at all)
+#   3. building from source with Go 1.21+ (the original path)
+# Only the Go check happens here; the download needs curl from step 1.
 PREBUILT_CORE="${TOTALRAY_PREBUILT_CORE:-}"
+HAVE_GO=0
 if [ -n "$PREBUILT_CORE" ]; then
   [ -x "$PREBUILT_CORE" ] || { echo "Prebuilt core $PREBUILT_CORE is not executable."; exit 1; }
 else
   GO_VER="$(go env GOVERSION 2>/dev/null | sed 's/^go//' || true)"
-  if [ -z "$GO_VER" ] || [ "$(printf '%s\n1.21\n' "$GO_VER" | sort -V | sed -n 1p)" != "1.21" ]; then
-    cat >&2 <<'MSG'
-The embedded sing-box core has to be built with Go 1.21 or newer
-(found: none or older). Either:
-  - install a current Go from https://go.dev/dl/ and re-run, or
-  - build singbox-core elsewhere (make -C cmd/singbox-core build, e.g. with
-    GOOS=linux GOARCH=arm64) and re-run with
-      TOTALRAY_PREBUILT_CORE=/path/to/singbox-core sudo -E bash scripts/install.sh
-MSG
-    exit 1
+  if [ -n "$GO_VER" ] && [ "$(printf '%s\n1.21\n' "$GO_VER" | sort -V | sed -n 1p)" = "1.21" ]; then
+    HAVE_GO=1
   fi
 fi
+
+# Download the prebuilt core for this architecture from the GitHub Release
+# matching the VERSION file, verifying it against the release SHA256SUMS.
+# Sets PREBUILT_CORE on success; returns non-zero (without exiting) on any
+# failure so the caller can fall back to building from source.
+try_download_prebuilt_core() {
+  local version asset base tmp
+  version="${TOTALRAY_VERSION:-}"
+  if [ -z "$version" ] && [ -f "$SRC_DIR/VERSION" ]; then
+    version="$(tr -d ' \t\r\n' < "$SRC_DIR/VERSION")"
+  fi
+  [ -n "$version" ] || return 1
+  asset="singbox-core-linux-${ARCH}"
+  base="https://github.com/GrayHatAli/TotalRay/releases/download/v${version}"
+  tmp="$(mktemp -d -t totalray-core.XXXXXX)" || return 1
+  echo "   trying prebuilt core from release v${version} (${asset})..."
+  if curl -fsSL --retry 3 -o "$tmp/$asset" "$base/$asset" \
+     && curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" \
+     && (cd "$tmp" && grep " ${asset}$" SHA256SUMS | sha256sum -c - >/dev/null 2>&1); then
+    chmod +x "$tmp/$asset"
+    PREBUILT_CORE="$tmp/$asset"
+    echo "   prebuilt core downloaded and checksum verified."
+    return 0
+  fi
+  echo "   prebuilt core download/checksum failed; falling back."
+  rm -rf "$tmp"
+  return 1
+}
 
 echo "== [1/8] Installing prerequisites..."
 export DEBIAN_FRONTEND=noninteractive
@@ -127,6 +152,22 @@ apt-get update -qq
 PKGS="curl python3 python3-venv python3-pip sqlite3 nftables jq ca-certificates"
 [ "$MODE" = "gateway" ] && PKGS="$PKGS dnsmasq"
 apt-get install -y -qq $PKGS
+
+if [ -z "$PREBUILT_CORE" ]; then
+  try_download_prebuilt_core || true
+fi
+if [ -z "$PREBUILT_CORE" ] && [ "$HAVE_GO" -ne 1 ]; then
+  cat >&2 <<'MSG'
+Could not download a prebuilt singbox-core, and building it from source
+needs Go 1.21 or newer (found: none or older). Either:
+  - check the network connection to github.com and re-run, or
+  - install a current Go from https://go.dev/dl/ and re-run, or
+  - build singbox-core elsewhere (make -C cmd/singbox-core build, e.g. with
+    GOOS=linux GOARCH=arm64) and re-run with
+      TOTALRAY_PREBUILT_CORE=/path/to/singbox-core sudo -E bash scripts/install.sh
+MSG
+  exit 1
+fi
 
 echo "== [2/8] Installing sing-box..."
 # The embedded daemon is pinned to this version; keep the validator binary
